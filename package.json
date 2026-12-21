@@ -1,0 +1,13 @@
+{
+  "name": "wearcheck-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WearCheck — Before-You-Buy AI Wardrobe & Virtual Try-On Copilot (HackTheFashion Global'26)",
+  "scripts": {
+    "dev:api": "npm --prefix apps/api run dev",
+    "build:api": "npm --prefix apps/api run build",
+    "lint:api": "npm --prefix apps/api run lint",
+    "dev:mobile": "npm --prefix apps/mobile run start",
+    "android": "npm --prefix apps/mobile run android"
+  }
+}

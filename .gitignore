@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+
+# Environment secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+
+# Build outputs
+.next/
+.vercel/
+out/
+dist/
+build/
+.expo/
+android/
+ios/
+*.tsbuildinfo
+
+# Local dev runtime data
+.wearcheck-local-db.json
+apps/api/public/uploads/
+*.log
+npm-debug.log*
+.DS_Store
+
+# Local editor/agent config
+.claude/
+.vscode/
