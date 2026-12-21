@@ -29,3 +29,6 @@ npm-debug.log*
 # Local editor/agent config
 .claude/
 .vscode/
+
+# Rendered demo videos
+*.mp4
