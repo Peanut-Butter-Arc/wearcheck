@@ -283,6 +283,34 @@ export async function updateProfilePhoto(params: {
   return db.profiles[idx];
 }
 
+export async function updateProfileDisplayName(
+  profileId: string,
+  displayName: string,
+): Promise<Profile | null> {
+  const now = new Date().toISOString();
+  const cleanName = displayName.trim().slice(0, 80);
+  if (!cleanName) return null;
+
+  const admin = getSupabaseAdmin();
+  if (admin) {
+    const { data, error } = await admin
+      .from("profiles")
+      .update({ display_name: cleanName, updated_at: now })
+      .eq("id", profileId)
+      .select("*")
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    return data ? mapProfileRow(data) : null;
+  }
+
+  const db = await readLocalDb();
+  const idx = db.profiles.findIndex((p) => p.id === profileId);
+  if (idx === -1) return null;
+  db.profiles[idx] = { ...db.profiles[idx], displayName: cleanName, updatedAt: now };
+  await writeLocalDb(db);
+  return db.profiles[idx];
+}
+
 export async function listWardrobeItems(profileId: string): Promise<WardrobeItem[]> {
   const admin = getSupabaseAdmin();
   if (admin) {
@@ -471,6 +499,31 @@ export async function updateAnalysisVerdict(
   db.analyses[idx] = { ...db.analyses[idx], verdict };
   await writeLocalDb(db);
   return db.analyses[idx];
+}
+
+export async function deleteAnalysis(
+  profileId: string,
+  analysisId: string,
+): Promise<boolean> {
+  const admin = getSupabaseAdmin();
+  if (admin) {
+    const { error, count } = await admin
+      .from("wearcheck_analyses")
+      .delete({ count: "exact" })
+      .eq("id", analysisId)
+      .eq("profile_id", profileId);
+    if (error) throw new Error(error.message);
+    return (count ?? 0) > 0;
+  }
+
+  const db = await readLocalDb();
+  const before = db.analyses.length;
+  db.analyses = db.analyses.filter(
+    (a) => !(a.id === analysisId && a.profileId === profileId),
+  );
+  if (db.analyses.length === before) return false;
+  await writeLocalDb(db);
+  return true;
 }
 
 export async function findCachedTryOn(cacheKey: string): Promise<TryOnJob | null> {

@@ -1,8 +1,8 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Haptics from "expo-haptics";
 import { Image } from "expo-image";
-import { router, useLocalSearchParams } from "expo-router";
-import { useEffect, useState } from "react";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { useCallback, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -43,53 +43,55 @@ export default function ResultStudioScreen() {
   const [closetMap, setClosetMap] = useState<Record<string, WardrobeItem>>({});
   const [tryOnJob, setTryOnJob] = useState<TryOnJob | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [tryOnBusy, setTryOnBusy] = useState(false);
+  const [tryOnStepText, setTryOnStepText] = useState("Generating realistic try-on...");
   const [promoteBusy, setPromoteBusy] = useState(false);
   const [promotedToCloset, setPromotedToCloset] = useState(false);
 
-  useEffect(() => {
+  const fetchDetails = useCallback(async () => {
     if (!id) return;
-    let cancelled = false;
+    try {
+      setLoadError(null);
+      const [analysisRes, profRes, closetRes] = await Promise.all([
+        fetchAnalysisById(id),
+        fetchProfile(),
+        fetchClosetItems(),
+      ]);
+      setAnalysis(analysisRes.analysis);
+      setProfile(profRes.profile);
 
-    async function fetchDetails() {
-      try {
-        const [analysisRes, profRes, closetRes] = await Promise.all([
-          fetchAnalysisById(id),
-          fetchProfile(),
-          fetchClosetItems(),
-        ]);
-        if (cancelled) return;
-        setAnalysis(analysisRes.analysis);
-        setProfile(profRes.profile);
+      if (analysisRes.analysis.latestTryOn) {
+        setTryOnJob(analysisRes.analysis.latestTryOn);
+      }
 
-        if (analysisRes.analysis.latestTryOn) {
-          setTryOnJob(analysisRes.analysis.latestTryOn);
-        }
-
-        const map: Record<string, WardrobeItem> = {};
-        for (const item of closetRes.items) {
-          map[item.id] = item;
-        }
-        setClosetMap(map);
-      } catch (err) {
-        if (!cancelled) {
-          Alert.alert(
-            "Could not load",
-            err instanceof Error ? err.message : "Error loading analysis.",
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
+      const map: Record<string, WardrobeItem> = {};
+      let alreadyOwned = false;
+      for (const item of closetRes.items) {
+        map[item.id] = item;
+        if (
+          analysisRes.analysis.garmentHash &&
+          item.imageHash === analysisRes.analysis.garmentHash
+        ) {
+          alreadyOwned = true;
         }
       }
+      setClosetMap(map);
+      setPromotedToCloset(alreadyOwned);
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : "Error loading analysis.",
+      );
+    } finally {
+      setLoading(false);
     }
-
-    void fetchDetails();
-    return () => {
-      cancelled = true;
-    };
   }, [id]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void fetchDetails();
+    }, [fetchDetails]),
+  );
 
   const handleRunTryOn = async () => {
     if (!analysis) return;
@@ -107,6 +109,7 @@ export default function ResultStudioScreen() {
 
     try {
       setTryOnBusy(true);
+      setTryOnStepText("Uploading photos securely...");
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
       const started = await startTryOn({
@@ -115,7 +118,9 @@ export default function ResultStudioScreen() {
       });
 
       let currentJob = started.job;
-      setTryOnJob(currentJob);
+      setTryOnJob(
+        started.cacheHit ? { ...currentJob, cacheHit: true } : currentJob,
+      );
 
       if (currentJob.status === "success") {
         setTryOnBusy(false);
@@ -123,6 +128,8 @@ export default function ResultStudioScreen() {
         return;
       }
 
+      setTryOnStepText("Clothsy AI is rendering (~15–35s)...");
+      let completed = false;
       for (let attempt = 0; attempt < 45; attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 2000));
         const polled = await pollTryOnStatus(currentJob.id);
@@ -130,6 +137,7 @@ export default function ResultStudioScreen() {
         setTryOnJob(currentJob);
 
         if (currentJob.status === "success") {
+          completed = true;
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           break;
         }
@@ -138,6 +146,14 @@ export default function ResultStudioScreen() {
             currentJob.errorMessage || "Virtual try-on could not complete.",
           );
         }
+        if (attempt >= 12) {
+          setTryOnStepText("Almost ready — finalizing garment fit...");
+        }
+      }
+      if (!completed) {
+        throw new Error(
+          "Try-on is taking longer than expected. Tap retry in a moment to fetch the cached result.",
+        );
       }
     } catch (err) {
       Alert.alert(
@@ -151,9 +167,12 @@ export default function ResultStudioScreen() {
 
   const handleVerdict = async (verdict: AnalysisVerdict) => {
     if (!analysis) return;
+    // Tapping an already-selected verdict cleanly resets it back to pending
+    const nextVerdict: AnalysisVerdict =
+      analysis.verdict === verdict ? "pending" : verdict;
     try {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-      const res = await updateAnalysisVerdict(analysis.id, verdict);
+      const res = await updateAnalysisVerdict(analysis.id, nextVerdict);
       setAnalysis((prev) =>
         prev
           ? { ...res.analysis, latestTryOn: prev.latestTryOn }
@@ -209,11 +228,31 @@ export default function ResultStudioScreen() {
     }
   };
 
-  if (loading || !analysis) {
+  if (loading) {
     return (
       <View style={styles.centered}>
         <ActivityIndicator size="large" color={Theme.ink} />
         <Text style={styles.loadingLabel}>Loading WearCheck Studio...</Text>
+      </View>
+    );
+  }
+
+  if (loadError || !analysis) {
+    return (
+      <View style={[styles.centered, { padding: 24 }]}>
+        <Ionicons name="alert-circle-outline" size={38} color={Theme.crimson} />
+        <Text style={styles.loadingLabel}>
+          {loadError || "Analysis not found."}
+        </Text>
+        <Pressable
+          style={[styles.tryOnBtn, { paddingHorizontal: 24 }]}
+          onPress={() => {
+            setLoading(true);
+            void fetchDetails();
+          }}
+        >
+          <Text style={styles.tryOnBtnText}>Retry</Text>
+        </Pressable>
       </View>
     );
   }
@@ -315,6 +354,7 @@ export default function ResultStudioScreen() {
                   source={{ uri: resolvedPersonUrl }}
                   style={styles.miniPerson}
                   contentFit="cover"
+                  contentPosition="top"
                 />
               ) : null}
             </View>
@@ -327,9 +367,7 @@ export default function ResultStudioScreen() {
               {tryOnBusy ? (
                 <>
                   <ActivityIndicator size="small" color={Theme.accentText} />
-                  <Text style={styles.tryOnBtnText}>
-                    Generating realistic try-on...
-                  </Text>
+                  <Text style={styles.tryOnBtnText}>{tryOnStepText}</Text>
                 </>
               ) : (
                 <>
@@ -410,6 +448,7 @@ export default function ResultStudioScreen() {
                     }}
                     style={styles.pieceImg}
                     contentFit="cover"
+                    contentPosition={resolvedResultUrl ? "top" : "center"}
                   />
                   <Text style={styles.pieceLabel} numberOfLines={1}>
                     {resolvedResultUrl ? "On You" : "New"}

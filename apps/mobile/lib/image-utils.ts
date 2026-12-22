@@ -12,12 +12,17 @@ async function compressForUpload(
   asset: ImagePicker.ImagePickerAsset,
 ): Promise<PickedImagePayload> {
   const ctx = ImageManipulator.manipulate(asset.uri);
-  if (asset.width > 1080) {
-    ctx.resize({ width: 1080 });
+  const maxDim = 1280;
+  if (asset.width > maxDim || asset.height > maxDim) {
+    if (asset.width >= asset.height) {
+      ctx.resize({ width: maxDim });
+    } else {
+      ctx.resize({ height: maxDim });
+    }
   }
   const rendered = await ctx.renderAsync();
   const saved = await rendered.saveAsync({
-    compress: 0.82,
+    compress: 0.84,
     format: SaveFormat.JPEG,
     base64: true,
   });
@@ -41,7 +46,8 @@ export async function pickImageFromCamera(): Promise<PickedImagePayload | null> 
   }
   const result = await ImagePicker.launchCameraAsync({
     mediaTypes: ["images"],
-    allowsEditing: true,
+    // Keep natural vertical framing so full-body shopper shots & long coats aren't cropped
+    allowsEditing: false,
     quality: 0.9,
   });
   if (result.canceled || !result.assets?.[0]) {
@@ -57,7 +63,8 @@ export async function pickImageFromGallery(): Promise<PickedImagePayload | null>
   }
   const result = await ImagePicker.launchImageLibraryAsync({
     mediaTypes: ["images"],
-    allowsEditing: true,
+    // Keep full garment / body framing intact for Gemini Vision & Clothsy AI
+    allowsEditing: false,
     quality: 0.9,
   });
   if (result.canceled || !result.assets?.[0]) {

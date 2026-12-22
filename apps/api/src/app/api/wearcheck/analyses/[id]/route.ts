@@ -8,6 +8,7 @@ import {
   resolvePublicUrl,
 } from "@/lib/http";
 import {
+  deleteAnalysis,
   findCachedTryOn,
   getAnalysisById,
   getOrCreateProfile,
@@ -108,5 +109,26 @@ export async function PATCH(
     const message =
       error instanceof Error ? error.message : "Failed to update verdict";
     return jsonError(message, 500, "VERDICT_UPDATE_FAILED");
+  }
+}
+
+export async function DELETE(
+  request: Request,
+  context: { params: Promise<{ id: string }> },
+) {
+  try {
+    const { id } = await context.params;
+    const deviceKey = getDeviceKey(request);
+    const profile = await getOrCreateProfile(deviceKey);
+    const deleted = await deleteAnalysis(profile.id, id);
+
+    if (!deleted) {
+      return jsonError("Analysis not found.", 404, "NOT_FOUND");
+    }
+    return jsonOk({ deleted: true });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Failed to delete analysis";
+    return jsonError(message, 500, "ANALYSIS_DELETE_FAILED");
   }
 }

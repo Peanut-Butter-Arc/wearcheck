@@ -1,5 +1,5 @@
 import { Image } from "expo-image";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   PanResponder,
   Pressable,
@@ -23,22 +23,39 @@ export function BeforeAfterCompare({
   const [ratio, setRatio] = useState(0.72);
   const [width, setWidth] = useState(320);
 
-  const panResponder = PanResponder.create({
-    onStartShouldSetPanResponder: () => true,
-    onMoveShouldSetPanResponder: () => true,
-    onPanResponderGrant: (evt) => {
-      if (width > 0) {
-        const next = Math.max(0.05, Math.min(0.95, evt.nativeEvent.locationX / width));
-        setRatio(next);
-      }
-    },
-    onPanResponderMove: (evt) => {
-      if (width > 0) {
-        const next = Math.max(0.05, Math.min(0.95, evt.nativeEvent.locationX / width));
-        setRatio(next);
-      }
-    },
-  });
+  // Store mutable gesture tracking inside a memoized closure (React 19 react-hooks/refs safe)
+  const gestureController = useMemo(() => {
+    const state = { width: 320, ratio: 0.72, startRatio: 0.72 };
+    const update = (next: number) => {
+      const clamped = Math.max(0.05, Math.min(0.95, next));
+      state.ratio = clamped;
+      setRatio(clamped);
+    };
+    const panResponder = PanResponder.create({
+      // Let vertical ScrollView gestures win unless the user drags horizontally
+      onStartShouldSetPanResponder: () => false,
+      onMoveShouldSetPanResponder: (_evt, gesture) =>
+        Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.15 &&
+        Math.abs(gesture.dx) > 4,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: () => {
+        state.startRatio = state.ratio;
+      },
+      onPanResponderMove: (_evt, gesture) => {
+        if (state.width > 0) {
+          // Use relative dx so child views (handle/badges) never cause jumps on Android
+          update(state.startRatio + gesture.dx / state.width);
+        }
+      },
+    });
+    return {
+      panResponder,
+      setClampedRatio: update,
+      setStageWidth: (w: number) => {
+        state.width = w;
+      },
+    };
+  }, []);
 
   const dividerLeft = Math.round(ratio * width);
 
@@ -46,13 +63,18 @@ export function BeforeAfterCompare({
     <View style={styles.wrapper}>
       <View
         style={styles.stage}
-        onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
-        {...panResponder.panHandlers}
+        onLayout={(e) => {
+          const nextWidth = e.nativeEvent.layout.width;
+          gestureController.setStageWidth(nextWidth);
+          setWidth(nextWidth);
+        }}
+        {...gestureController.panResponder.panHandlers}
       >
         <Image
           source={{ uri: beforeUri }}
           style={StyleSheet.absoluteFill}
           contentFit="cover"
+          contentPosition="top"
         />
 
         <View style={[styles.afterClip, { width: dividerLeft }]}>
@@ -60,6 +82,7 @@ export function BeforeAfterCompare({
             source={{ uri: afterUri }}
             style={{ width, height: 390 }}
             contentFit="cover"
+            contentPosition="top"
           />
         </View>
 
@@ -86,7 +109,7 @@ export function BeforeAfterCompare({
       <View style={styles.controlsRow}>
         <Pressable
           style={[styles.toggleBtn, ratio <= 0.12 && styles.toggleBtnActive]}
-          onPress={() => setRatio(0.05)}
+          onPress={() => gestureController.setClampedRatio(0.05)}
         >
           <Text
             style={[
@@ -102,7 +125,7 @@ export function BeforeAfterCompare({
             styles.toggleBtn,
             ratio > 0.12 && ratio < 0.88 && styles.toggleBtnActive,
           ]}
-          onPress={() => setRatio(0.5)}
+          onPress={() => gestureController.setClampedRatio(0.5)}
         >
           <Text
             style={[
@@ -115,7 +138,7 @@ export function BeforeAfterCompare({
         </Pressable>
         <Pressable
           style={[styles.toggleBtn, ratio >= 0.88 && styles.toggleBtnActive]}
-          onPress={() => setRatio(0.95)}
+          onPress={() => gestureController.setClampedRatio(0.95)}
         >
           <Text
             style={[

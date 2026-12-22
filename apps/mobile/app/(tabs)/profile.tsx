@@ -6,7 +6,10 @@ import { useCallback, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Switch,
@@ -19,11 +22,16 @@ import {
   fetchHealth,
   fetchProfile,
   seedDemoProfile,
+  updateProfileDisplayName,
   uploadProfilePhoto,
 } from "@/lib/api";
 import {
+  activateOrCreatePersonalDeviceKey,
+  createFreshPersonalDeviceKey,
   getApiBaseUrl,
   getDeviceKey,
+  getPersonalDeviceKey,
+  isUsingDemoProfile,
   resetOnboardingSeen,
   resolveApiAssetUrl,
   setApiBaseUrl,
@@ -39,22 +47,42 @@ export default function ProfileScreen() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [apiUrlInput, setApiUrlInput] = useState(getApiBaseUrl());
-  const [isAdultConfirmed, setIsAdultConfirmed] = useState(true);
-  const [consentAccepted, setConsentAccepted] = useState(true);
+  const [nameInput, setNameInput] = useState("");
+  const [isAdultConfirmed, setIsAdultConfirmed] = useState(false);
+  const [consentAccepted, setConsentAccepted] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loadAll = useCallback(async () => {
     try {
+      setErrorMsg(null);
       const [profRes, healthRes] = await Promise.all([
         fetchProfile(),
         fetchHealth(),
       ]);
       setProfile(profRes.profile);
       setHealth(healthRes);
+      setNameInput(
+        profRes.profile.isDemo ? "" : profRes.profile.displayName || "",
+      );
+      const verified = Boolean(
+        profRes.profile.isAdultConfirmed && profRes.profile.consentAcceptedAt,
+      );
+      setIsAdultConfirmed(verified);
+      setConsentAccepted(verified);
     } catch (err) {
-      console.warn(err);
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not connect to backend API.",
+      );
     }
   }, []);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await loadAll();
+    setRefreshing(false);
+  }, [loadAll]);
 
   useFocusEffect(
     useCallback(() => {
@@ -62,11 +90,37 @@ export default function ProfileScreen() {
     }, [loadAll]),
   );
 
+  const handleSaveName = async () => {
+    const clean = nameInput.trim();
+    if (!clean) {
+      Alert.alert("Enter a name", "Type the name you want to show on your profile.");
+      return;
+    }
+    try {
+      setBusy(true);
+      if (isUsingDemoProfile()) {
+        activateOrCreatePersonalDeviceKey();
+      }
+      const res = await updateProfileDisplayName(clean);
+      setProfile(res.profile);
+      await loadAll();
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Alert.alert("Saved", `Profile name updated to "${clean}".`);
+    } catch (err) {
+      Alert.alert(
+        "Error",
+        err instanceof Error ? err.message : "Could not update name.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleUploadBasePhoto = async (source: "camera" | "gallery") => {
     if (!isAdultConfirmed || !consentAccepted) {
       Alert.alert(
         "Consent required",
-        "Please confirm you are 18+ and authorize Clothsy AI to process your photo.",
+        "Please toggle both switches to confirm 18+ age and authorize Clothsy AI to process your photo.",
       );
       return;
     }
@@ -79,17 +133,18 @@ export default function ProfileScreen() {
       if (!picked) return;
 
       setBusy(true);
-      if (getDeviceKey() === "demo-alex") {
-        setDeviceKey(`android-user-${Date.now()}`);
+      if (isUsingDemoProfile()) {
+        activateOrCreatePersonalDeviceKey();
       }
 
       const res = await uploadProfilePhoto({
         imageBase64: picked.base64DataUri,
         isAdultConfirmed: true,
         consentAccepted: true,
-        displayName: "My Android Profile",
+        displayName: nameInput.trim() || "My Profile",
       });
       setProfile(res.profile);
+      await loadAll();
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       Alert.alert(
         "Photo saved",
@@ -105,12 +160,48 @@ export default function ProfileScreen() {
     }
   };
 
+  const handleSwitchPersonal = async () => {
+    setBusy(true);
+    try {
+      activateOrCreatePersonalDeviceKey();
+      await loadAll();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStartFreshProfile = async () => {
+    Alert.alert(
+      "Start a fresh profile?",
+      "This opens a brand-new empty closet on this device so you can test from scratch.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Start Fresh",
+          onPress: async () => {
+            setBusy(true);
+            try {
+              createFreshPersonalDeviceKey();
+              setIsAdultConfirmed(false);
+              setConsentAccepted(false);
+              setNameInput("");
+              await loadAll();
+            } finally {
+              setBusy(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
   const handleActivateDemo = async () => {
     try {
       setBusy(true);
       setDeviceKey("demo-alex");
       const res = await seedDemoProfile();
       setProfile(res.profile);
+      await loadAll();
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       Alert.alert(
         "Demo Profile Active",
@@ -132,24 +223,54 @@ export default function ProfileScreen() {
   };
 
   const handleSaveApiUrl = async () => {
-    setApiBaseUrl(apiUrlInput);
+    const cleaned = apiUrlInput.trim();
+    if (!/^https?:\/\//i.test(cleaned)) {
+      Alert.alert("Invalid URL", "Enter a URL starting with https:// or http://");
+      return;
+    }
+    setApiBaseUrl(cleaned);
     try {
       setBusy(true);
+      const healthRes = await fetchHealth();
+      setHealth(healthRes);
       await loadAll();
       Alert.alert("Connected", `Backend active at ${getApiBaseUrl()}`);
-    } catch {
-      Alert.alert("Unreachable", "Check that your backend API is running.");
+    } catch (err) {
+      Alert.alert(
+        "Unreachable",
+        err instanceof Error ? err.message : "Check that your backend API is running.",
+      );
     } finally {
       setBusy(false);
     }
   };
 
+  const personalKey = getPersonalDeviceKey();
+  const onDemo = isUsingDemoProfile();
+
   return (
-    <ScrollView
+    <KeyboardAvoidingView
       style={styles.container}
-      contentContainerStyle={styles.content}
-      showsVerticalScrollIndicator={false}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />
+        }
+      >
+      {errorMsg ? (
+        <View style={styles.errorBanner}>
+          <Text style={styles.errorText}>{errorMsg}</Text>
+          <Pressable style={styles.retryBtn} onPress={loadAll}>
+            <Text style={styles.retryBtnText}>Retry</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       {/* Shopper Photo & Consent Card */}
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Base Photo for Virtual Try-On</Text>
@@ -164,6 +285,7 @@ export default function ProfileScreen() {
               source={{ uri: resolveApiAssetUrl(profile.basePhotoUrl) ?? undefined }}
               style={styles.basePhoto}
               contentFit="cover"
+              contentPosition="top"
             />
           ) : (
             <View style={[styles.basePhoto, styles.photoEmpty]}>
@@ -174,13 +296,37 @@ export default function ProfileScreen() {
             <Text style={styles.profileLabel}>
               {profile?.displayName ?? "No profile"}
             </Text>
-            <Text style={styles.statusTag}>
+            <Text
+              style={[
+                styles.statusTag,
+                !(profile?.isAdultConfirmed && profile?.consentAcceptedAt) && {
+                  color: Theme.amber,
+                },
+              ]}
+            >
               {profile?.isAdultConfirmed && profile?.consentAcceptedAt
-                ? "Consent verified"
-                : "Consent pending"}
+                ? "Consent verified ✓"
+                : "Consent required"}
             </Text>
             <Text style={styles.keyMeta}>Session: {getDeviceKey()}</Text>
           </View>
+        </View>
+
+        <View style={styles.nameRow}>
+          <TextInput
+            value={nameInput}
+            onChangeText={setNameInput}
+            placeholder="Your name (e.g. Maya)"
+            placeholderTextColor={Theme.inkMuted}
+            style={[styles.urlInput, { flex: 1 }]}
+          />
+          <Pressable
+            style={[styles.saveNameBtn, busy && styles.disabled]}
+            onPress={handleSaveName}
+            disabled={busy}
+          >
+            <Text style={styles.saveNameBtnText}>Save</Text>
+          </Pressable>
         </View>
 
         <View style={styles.switchRow}>
@@ -225,13 +371,34 @@ export default function ProfileScreen() {
         </View>
       </View>
 
-      {/* Demo Mode Card */}
+      {/* Profile Switcher & Demo Mode Card */}
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>Judge Demo Mode</Text>
+        <Text style={styles.cardTitle}>Profiles &amp; Demo Mode</Text>
         <Text style={styles.cardDesc}>
-          Restores Alex&apos;s preloaded 5-item closet and cached try-on so you
-          can evaluate the full flow without spending API credits.
+          Switch between your own private closet and Alex&apos;s preloaded demo
+          without losing your saved outfits.
         </Text>
+
+        {onDemo && personalKey ? (
+          <Pressable
+            style={[styles.primaryBtn, busy && styles.disabled]}
+            onPress={handleSwitchPersonal}
+            disabled={busy}
+          >
+            <Ionicons name="person" size={16} color={Theme.accentText} />
+            <Text style={styles.primaryBtnText}>Return to My Closet</Text>
+          </Pressable>
+        ) : (
+          <Pressable
+            style={[styles.secondaryBtn, busy && styles.disabled]}
+            onPress={handleStartFreshProfile}
+            disabled={busy}
+          >
+            <Ionicons name="person-add-outline" size={16} color={Theme.ink} />
+            <Text style={styles.secondaryBtnText}>Start Brand-New Personal Profile</Text>
+          </Pressable>
+        )}
+
         <View style={styles.btnRow}>
           <Pressable
             style={[styles.secondaryBtn, busy && styles.disabled]}
@@ -243,7 +410,9 @@ export default function ProfileScreen() {
             ) : (
               <Ionicons name="sparkles-outline" size={16} color={Theme.ink} />
             )}
-            <Text style={styles.secondaryBtnText}>Reset Demo</Text>
+            <Text style={styles.secondaryBtnText}>
+              {onDemo ? "Reset Demo" : "Try Demo (Alex)"}
+            </Text>
           </Pressable>
           <Pressable
             style={styles.secondaryBtn}
@@ -295,7 +464,8 @@ export default function ProfileScreen() {
           </View>
         ) : null}
       </View>
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -432,5 +602,51 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "600",
     color: Theme.inkSecondary,
+  },
+  nameRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  saveNameBtn: {
+    backgroundColor: Theme.surfaceAlt,
+    borderWidth: 1,
+    borderColor: Theme.border,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderRadius: 12,
+  },
+  saveNameBtnText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: Theme.ink,
+  },
+  errorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    backgroundColor: Theme.crimsonBg,
+    borderWidth: 1,
+    borderColor: Theme.crimson,
+    borderRadius: 14,
+    padding: 12,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "600",
+    color: Theme.crimson,
+  },
+  retryBtn: {
+    backgroundColor: Theme.ink,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  retryBtnText: {
+    color: Theme.accentText,
+    fontSize: 12,
+    fontWeight: "700",
   },
 });

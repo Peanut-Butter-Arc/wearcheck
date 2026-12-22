@@ -31,6 +31,7 @@ export interface WardrobeItem {
   season: string;
   aiSummary: string;
   imageUrl: string;
+  imageHash?: string;
   createdAt: string;
 }
 
@@ -83,6 +84,7 @@ export interface WearCheckAnalysis {
   garmentColors: string[];
   garmentStyleTags: string[];
   garmentImageUrl: string;
+  garmentHash?: string;
   priceUsd: number | null;
   compatibilityScore: number;
   unlockedOutfitsCount: number;

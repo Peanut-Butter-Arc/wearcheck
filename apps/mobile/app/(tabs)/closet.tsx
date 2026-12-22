@@ -7,6 +7,7 @@ import {
   ActivityIndicator,
   Alert,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -45,10 +46,14 @@ export default function ClosetScreen() {
   const [dna, setDna] = useState<ClosetDna | null>(null);
   const [filter, setFilter] = useState<GarmentCategory | "all">("all");
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lastAddedBadge, setLastAddedBadge] = useState<string | null>(null);
 
   const loadCloset = useCallback(async () => {
     try {
+      setErrorMsg(null);
       setLoading(true);
       const [itemsRes, dnaRes] = await Promise.all([
         fetchClosetItems(),
@@ -57,11 +62,19 @@ export default function ClosetScreen() {
       setItems(itemsRes.items);
       setDna(dnaRes.dna);
     } catch (err) {
-      console.warn(err);
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not load your closet.",
+      );
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await loadCloset();
+    setRefreshing(false);
+  }, [loadCloset]);
 
   useFocusEffect(
     useCallback(() => {
@@ -78,11 +91,17 @@ export default function ClosetScreen() {
       if (!picked) return;
 
       setUploading(true);
+      setLastAddedBadge(null);
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-      await addClosetItem({
+      const added = await addClosetItem({
         imageBase64: picked.base64DataUri,
       });
       await loadCloset();
+      setLastAddedBadge(
+        added.aiSource === "gemini"
+          ? `Added "${added.item.title}" · Tagged by Gemini Vision`
+          : `Added "${added.item.title}" · Saved (fallback tags)`,
+      );
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (err) {
       Alert.alert(
@@ -123,7 +142,29 @@ export default function ClosetScreen() {
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />
+        }
       >
+        {errorMsg ? (
+          <View style={styles.errorBanner}>
+            <Text style={styles.errorText}>{errorMsg}</Text>
+            <Pressable style={styles.retryBtn} onPress={loadCloset}>
+              <Text style={styles.retryBtnText}>Retry</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        {lastAddedBadge ? (
+          <Pressable
+            style={styles.successBanner}
+            onPress={() => setLastAddedBadge(null)}
+          >
+            <Ionicons name="checkmark-circle" size={16} color={Theme.emerald} />
+            <Text style={styles.successText}>{lastAddedBadge}</Text>
+            <Ionicons name="close" size={15} color={Theme.emerald} />
+          </Pressable>
+        ) : null}
         {/* Closet DNA Capsule Insights */}
         {dna ? (
           <View style={styles.dnaCard}>
@@ -219,6 +260,10 @@ export default function ClosetScreen() {
         >
           {FILTER_OPTIONS.map((cat) => {
             const active = filter === cat;
+            const catCount =
+              cat === "all"
+                ? items.length
+                : items.filter((i) => i.category === cat).length;
             return (
               <Pressable
                 key={cat}
@@ -232,6 +277,7 @@ export default function ClosetScreen() {
                   ]}
                 >
                   {CATEGORY_LABELS[cat]}
+                  {catCount > 0 ? ` (${catCount})` : ""}
                 </Text>
               </Pressable>
             );
@@ -246,10 +292,24 @@ export default function ClosetScreen() {
         ) : visibleItems.length === 0 ? (
           <View style={styles.emptyBox}>
             <Ionicons name="shirt-outline" size={32} color={Theme.inkMuted} />
-            <Text style={styles.emptyTitle}>No items in this category</Text>
-            <Text style={styles.emptyText}>
-              Scan 3–5 wardrobe staples or activate the Demo Profile in Profile.
+            <Text style={styles.emptyTitle}>
+              {items.length === 0 ? "Your closet is empty" : "No items in this category"}
             </Text>
+            <Text style={styles.emptyText}>
+              {items.length === 0
+                ? "Snap or upload 2–3 staples you already wear so Gemini Vision can match new purchases."
+                : "Try another category filter or add a piece below."}
+            </Text>
+            {items.length === 0 ? (
+              <Pressable
+                style={[styles.primaryBtn, { flex: 0, paddingHorizontal: 18, marginTop: 6 }]}
+                onPress={() => handleAddGarment("gallery")}
+                disabled={uploading}
+              >
+                <Ionicons name="add-circle-outline" size={16} color={Theme.accentText} />
+                <Text style={styles.primaryBtnText}>Add First Item</Text>
+              </Pressable>
+            ) : null}
           </View>
         ) : (
           <View style={styles.grid}>
@@ -582,5 +642,50 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: "600",
     color: Theme.inkSecondary,
+  },
+  errorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    backgroundColor: Theme.crimsonBg,
+    borderWidth: 1,
+    borderColor: Theme.crimson,
+    borderRadius: 14,
+    padding: 12,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "600",
+    color: Theme.crimson,
+  },
+  retryBtn: {
+    backgroundColor: Theme.ink,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  retryBtnText: {
+    color: Theme.accentText,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  successBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: Theme.emeraldBg,
+    borderWidth: 1,
+    borderColor: Theme.emerald,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  successText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "700",
+    color: Theme.emerald,
   },
 });

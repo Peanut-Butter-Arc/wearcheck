@@ -6,7 +6,10 @@ import { useCallback, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -24,7 +27,10 @@ import {
   seedDemoProfile,
 } from "@/lib/api";
 import {
+  activateOrCreatePersonalDeviceKey,
+  getPersonalDeviceKey,
   hasSeenOnboarding,
+  isUsingDemoProfile,
   markOnboardingSeen,
   resolveApiAssetUrl,
   setDeviceKey,
@@ -44,13 +50,20 @@ export default function WearCheckHomeScreen() {
   const [hintTitle, setHintTitle] = useState("");
   const [productUrlInput, setProductUrlInput] = useState("");
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(() => !hasSeenOnboarding());
+  const [isDemo, setIsDemo] = useState(() => isUsingDemoProfile());
+  const [savedPersonalKey, setSavedPersonalKey] = useState<string | null>(() =>
+    getPersonalDeviceKey(),
+  );
 
   const loadData = useCallback(async () => {
     try {
       setConnectionError(null);
       setShowOnboarding(!hasSeenOnboarding());
+      setIsDemo(isUsingDemoProfile());
+      setSavedPersonalKey(getPersonalDeviceKey());
       const [profRes, analysesRes, healthRes] = await Promise.all([
         fetchProfile(),
         fetchAnalyses(),
@@ -68,6 +81,12 @@ export default function WearCheckHomeScreen() {
       );
     }
   }, []);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await loadData();
+    setRefreshing(false);
+  }, [loadData]);
 
   useFocusEffect(
     useCallback(() => {
@@ -92,7 +111,17 @@ export default function WearCheckHomeScreen() {
   const handleChoosePersonalOnboarding = async () => {
     await markOnboardingSeen();
     setShowOnboarding(false);
+    // Switch immediately to the user's own isolated profile so they never see/overwrite Alex's demo closet
+    activateOrCreatePersonalDeviceKey();
+    setIsDemo(false);
     router.push("/(tabs)/profile");
+  };
+
+  const handleSwitchToPersonal = async () => {
+    const key = activateOrCreatePersonalDeviceKey();
+    setSavedPersonalKey(key);
+    setIsDemo(false);
+    await loadData();
   };
 
   const handleAnalyzeCaptured = async (source: "camera" | "gallery") => {
@@ -184,20 +213,41 @@ export default function WearCheckHomeScreen() {
   };
 
   const handleActivateDemo = async () => {
-    try {
-      setBusyMessage("Resetting demo profile...");
-      setDeviceKey("demo-alex");
-      await seedDemoProfile();
-      await loadData();
-      setBusyMessage(null);
-    } catch (err) {
-      setBusyMessage(null);
+    const runReset = async () => {
+      try {
+        setBusyMessage("Loading Alex demo profile...");
+        setDeviceKey("demo-alex");
+        await seedDemoProfile();
+        await loadData();
+        setBusyMessage(null);
+      } catch (err) {
+        setBusyMessage(null);
+        Alert.alert(
+          "Error",
+          err instanceof Error ? err.message : "Could not reset demo profile.",
+        );
+      }
+    };
+
+    if (!isUsingDemoProfile()) {
       Alert.alert(
-        "Error",
-        err instanceof Error ? err.message : "Could not reset demo profile.",
+        "Switch to Demo Profile?",
+        "Your personal photo and closet will stay safely saved so you can switch back anytime.",
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Switch to Demo", onPress: () => void runReset() },
+        ],
       );
+      return;
     }
+
+    await runReset();
   };
+
+  const hasPhotoAndConsent = Boolean(
+    profile?.basePhotoUrl && profile.isAdultConfirmed && profile.consentAcceptedAt,
+  );
+  const showSetupChecklist = !isDemo && (!hasPhotoAndConsent || closetCount < 2);
 
   const seededOliveDemo = recentAnalyses.find(
     (a) => a.id === "22222222-2222-4222-8222-222222222201",
@@ -211,11 +261,19 @@ export default function WearCheckHomeScreen() {
       : "Safe Mock Mode";
 
   return (
-    <ScrollView
+    <KeyboardAvoidingView
       style={styles.container}
-      contentContainerStyle={styles.content}
-      showsVerticalScrollIndicator={false}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
     >
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />
+        }
+      >
       <OnboardingModal
         visible={showOnboarding}
         onChooseDemo={handleChooseDemoOnboarding}
@@ -233,6 +291,7 @@ export default function WearCheckHomeScreen() {
               source={{ uri: resolveApiAssetUrl(profile.basePhotoUrl) ?? undefined }}
               style={styles.avatarThumb}
               contentFit="cover"
+              contentPosition="top"
             />
           ) : (
             <View style={[styles.avatarThumb, styles.avatarPlaceholder]}>
@@ -270,16 +329,65 @@ export default function WearCheckHomeScreen() {
         </View>
       </View>
 
+      {isDemo && savedPersonalKey ? (
+        <Pressable style={styles.switchBackBanner} onPress={handleSwitchToPersonal}>
+          <Ionicons name="person-circle-outline" size={18} color={Theme.emerald} />
+          <Text style={styles.switchBackText}>
+            Viewing Demo · Tap to return to my closet
+          </Text>
+          <Ionicons name="arrow-forward" size={15} color={Theme.emerald} />
+        </Pressable>
+      ) : null}
+
+      {showSetupChecklist ? (
+        <View style={styles.checklistCard}>
+          <Text style={styles.checklistTitle}>Finish setting up your profile</Text>
+          <Pressable
+            style={styles.checkRow}
+            onPress={() => router.push("/(tabs)/profile")}
+          >
+            <Ionicons
+              name={hasPhotoAndConsent ? "checkmark-circle" : "ellipse-outline"}
+              size={18}
+              color={hasPhotoAndConsent ? Theme.emerald : Theme.inkMuted}
+            />
+            <Text style={styles.checkText}>
+              1. Upload your photo &amp; confirm 18+ consent
+            </Text>
+            <Ionicons name="chevron-forward" size={15} color={Theme.inkMuted} />
+          </Pressable>
+          <Pressable
+            style={styles.checkRow}
+            onPress={() => router.push("/(tabs)/closet")}
+          >
+            <Ionicons
+              name={closetCount >= 2 ? "checkmark-circle" : "ellipse-outline"}
+              size={18}
+              color={closetCount >= 2 ? Theme.emerald : Theme.inkMuted}
+            />
+            <Text style={styles.checkText}>
+              2. Add 2–3 items you already own ({closetCount}/2)
+            </Text>
+            <Ionicons name="chevron-forward" size={15} color={Theme.inkMuted} />
+          </Pressable>
+        </View>
+      ) : null}
+
       {connectionError ? (
         <View style={styles.errorBanner}>
           <Text style={styles.errorTitle}>Backend API Unreachable</Text>
           <Text style={styles.errorDesc}>{connectionError}</Text>
-          <Pressable
-            style={styles.retryBtn}
-            onPress={() => router.push("/(tabs)/profile")}
-          >
-            <Text style={styles.retryBtnText}>Configure URL in Profile</Text>
-          </Pressable>
+          <View style={styles.errorActionsRow}>
+            <Pressable style={styles.retryBtn} onPress={loadData}>
+              <Text style={styles.retryBtnText}>Retry</Text>
+            </Pressable>
+            <Pressable
+              style={styles.retryBtnGhost}
+              onPress={() => router.push("/(tabs)/profile")}
+            >
+              <Text style={styles.retryBtnGhostText}>Check API URL</Text>
+            </Pressable>
+          </View>
         </View>
       ) : null}
 
@@ -295,20 +403,31 @@ export default function WearCheckHomeScreen() {
         <View style={styles.inputRow}>
           <View style={styles.inputGroup}>
             <Text style={styles.inputLabel}>Item name (optional)</Text>
-            <TextInput
-              value={hintTitle}
-              onChangeText={setHintTitle}
-              placeholder="e.g. Beige linen overshirt"
-              placeholderTextColor={Theme.inkMuted}
-              style={styles.textInput}
-            />
+            <View style={styles.inputWrap}>
+              <TextInput
+                value={hintTitle}
+                onChangeText={setHintTitle}
+                placeholder="e.g. Beige linen overshirt"
+                placeholderTextColor={Theme.inkMuted}
+                style={[styles.textInput, styles.inputFlex]}
+              />
+              {hintTitle ? (
+                <Pressable
+                  onPress={() => setHintTitle("")}
+                  style={styles.clearBtn}
+                  hitSlop={8}
+                >
+                  <Ionicons name="close-circle" size={16} color={Theme.inkMuted} />
+                </Pressable>
+              ) : null}
+            </View>
           </View>
           <View style={styles.priceGroup}>
             <Text style={styles.inputLabel}>Price (USD)</Text>
             <TextInput
               value={priceInput}
               onChangeText={setPriceInput}
-              keyboardType="numeric"
+              keyboardType="decimal-pad"
               placeholder="68"
               placeholderTextColor={Theme.inkMuted}
               style={styles.textInput}
@@ -340,16 +459,29 @@ export default function WearCheckHomeScreen() {
         <View style={styles.urlImportBox}>
           <Text style={styles.inputLabel}>Or paste a store product / image link</Text>
           <View style={styles.urlRow}>
-            <TextInput
-              value={productUrlInput}
-              onChangeText={setProductUrlInput}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              placeholder="https://store.com/product/..."
-              placeholderTextColor={Theme.inkMuted}
-              style={[styles.textInput, styles.urlInputField]}
-            />
+            <View style={[styles.inputWrap, styles.urlInputField]}>
+              <TextInput
+                value={productUrlInput}
+                onChangeText={setProductUrlInput}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="url"
+                returnKeyType="go"
+                onSubmitEditing={handleAnalyzeProductUrl}
+                placeholder="https://store.com/product/..."
+                placeholderTextColor={Theme.inkMuted}
+                style={[styles.textInput, styles.inputFlex, { fontSize: 13 }]}
+              />
+              {productUrlInput ? (
+                <Pressable
+                  onPress={() => setProductUrlInput("")}
+                  style={styles.clearBtn}
+                  hitSlop={8}
+                >
+                  <Ionicons name="close-circle" size={16} color={Theme.inkMuted} />
+                </Pressable>
+              ) : null}
+            </View>
             <Pressable
               style={[styles.urlBtn, Boolean(busyMessage) && styles.disabledBtn]}
               onPress={handleAnalyzeProductUrl}
@@ -468,7 +600,8 @@ export default function WearCheckHomeScreen() {
           ))}
         </View>
       ) : null}
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -571,6 +704,80 @@ const styles = StyleSheet.create({
     color: Theme.accentText,
     fontSize: 12,
     fontWeight: "700",
+  },
+  errorActionsRow: {
+    flexDirection: "row",
+    gap: 8,
+    marginTop: 4,
+  },
+  retryBtnGhost: {
+    alignSelf: "flex-start",
+    backgroundColor: Theme.surface,
+    borderWidth: 1,
+    borderColor: Theme.border,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+    marginTop: 4,
+  },
+  retryBtnGhostText: {
+    color: Theme.ink,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  switchBackBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: Theme.emeraldBg,
+    borderWidth: 1,
+    borderColor: Theme.emerald,
+    borderRadius: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  switchBackText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "700",
+    color: Theme.emerald,
+  },
+  checklistCard: {
+    backgroundColor: Theme.surface,
+    borderRadius: 18,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: Theme.border,
+    gap: 10,
+  },
+  checklistTitle: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: Theme.ink,
+  },
+  checkRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  checkText: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: "600",
+    color: Theme.inkSecondary,
+  },
+  inputWrap: {
+    position: "relative",
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  inputFlex: {
+    flex: 1,
+    paddingRight: 30,
+  },
+  clearBtn: {
+    position: "absolute",
+    right: 8,
   },
   heroCard: {
     backgroundColor: Theme.surface,

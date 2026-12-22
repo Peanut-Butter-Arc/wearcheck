@@ -13,26 +13,40 @@ import type {
 async function apiRequest<T>(
   path: string,
   options: RequestInit = {},
+  timeoutMs = 25000,
 ): Promise<T> {
   const url = `${getApiBaseUrl()}${path}`;
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      "X-Device-Key": getDeviceKey(),
-      ...(options.headers || {}),
-    },
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const errMsg =
-      typeof payload?.error === "string"
-        ? payload.error
-        : `HTTP ${response.status}`;
-    throw new Error(errMsg);
+  try {
+    const response = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Device-Key": getDeviceKey(),
+        ...(options.headers || {}),
+      },
+    });
+
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const errMsg =
+        typeof payload?.error === "string"
+          ? payload.error
+          : `HTTP ${response.status}`;
+      throw new Error(errMsg);
+    }
+    return payload as T;
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error("Request timed out. Please check your internet connection and retry.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  return payload as T;
 }
 
 export function fetchHealth(): Promise<HealthStatus> {
@@ -65,9 +79,22 @@ export function uploadProfilePhoto(params: {
   consentAccepted: boolean;
   displayName?: string;
 }): Promise<{ profile: Profile }> {
-  return apiRequest("/api/profile/photo", {
-    method: "POST",
-    body: JSON.stringify(params),
+  return apiRequest(
+    "/api/profile/photo",
+    {
+      method: "POST",
+      body: JSON.stringify(params),
+    },
+    60000,
+  );
+}
+
+export function updateProfileDisplayName(
+  displayName: string,
+): Promise<{ profile: Profile }> {
+  return apiRequest("/api/profile", {
+    method: "PATCH",
+    body: JSON.stringify({ displayName }),
   });
 }
 
@@ -83,10 +110,14 @@ export function addClosetItem(params: {
   imageBase64: string;
   hintTitle?: string;
 }): Promise<{ item: WardrobeItem; aiSource: "gemini" | "fallback" }> {
-  return apiRequest("/api/closet/items", {
-    method: "POST",
-    body: JSON.stringify(params),
-  });
+  return apiRequest(
+    "/api/closet/items",
+    {
+      method: "POST",
+      body: JSON.stringify(params),
+    },
+    60000,
+  );
 }
 
 export function deleteClosetItem(id: string): Promise<{ deleted: boolean }> {
@@ -109,10 +140,14 @@ export function analyzeCandidateGarment(params: {
   priceUsd?: number | null;
   hintTitle?: string;
 }): Promise<{ analysis: WearCheckAnalysis; aiSource: "gemini" | "fallback" }> {
-  return apiRequest("/api/wearcheck/analyze", {
-    method: "POST",
-    body: JSON.stringify(params),
-  });
+  return apiRequest(
+    "/api/wearcheck/analyze",
+    {
+      method: "POST",
+      body: JSON.stringify(params),
+    },
+    65000,
+  );
 }
 
 export function fetchAnalyses(): Promise<{
@@ -144,6 +179,12 @@ export function updateAnalysisVerdict(
   });
 }
 
+export function deleteAnalysis(id: string): Promise<{ deleted: boolean }> {
+  return apiRequest(`/api/wearcheck/analyses/${id}`, {
+    method: "DELETE",
+  });
+}
+
 export function promoteAnalysisToCloset(
   id: string,
 ): Promise<{ item: WardrobeItem; alreadyInCloset: boolean }> {
@@ -156,10 +197,14 @@ export function startTryOn(params: {
   analysisId: string;
   consent: boolean;
 }): Promise<{ job: TryOnJob; cacheHit: boolean }> {
-  return apiRequest("/api/tryon", {
-    method: "POST",
-    body: JSON.stringify(params),
-  });
+  return apiRequest(
+    "/api/tryon",
+    {
+      method: "POST",
+      body: JSON.stringify(params),
+    },
+    60000,
+  );
 }
 
 export function pollTryOnStatus(id: string): Promise<{ job: TryOnJob }> {

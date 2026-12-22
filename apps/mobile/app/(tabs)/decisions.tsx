@@ -4,14 +4,16 @@ import { router, useFocusEffect } from "expo-router";
 import { useCallback, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from "react-native";
 import { Theme } from "@/constants/theme";
-import { fetchAnalyses } from "@/lib/api";
+import { deleteAnalysis, fetchAnalyses } from "@/lib/api";
 import { resolveApiAssetUrl } from "@/lib/config";
 import type { AnalysisVerdict, WearCheckAnalysis } from "@/lib/types";
 
@@ -31,19 +33,55 @@ export default function DecisionsScreen() {
     moneySavedUsd: 0,
   });
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadDecisions = useCallback(async () => {
     try {
+      setErrorMsg(null);
       setLoading(true);
       const res = await fetchAnalyses();
       setAnalyses(res.analyses);
       setSummary(res.summary);
     } catch (err) {
-      console.warn(err);
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not load decision history.",
+      );
     } finally {
       setLoading(false);
     }
   }, []);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await loadDecisions();
+    setRefreshing(false);
+  }, [loadDecisions]);
+
+  const handleDeleteAnalysis = (item: WearCheckAnalysis) => {
+    Alert.alert(
+      "Remove evaluation",
+      `Delete "${item.garmentTitle}" from Decisions?`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              await deleteAnalysis(item.id);
+              await loadDecisions();
+            } catch (err) {
+              Alert.alert(
+                "Error",
+                err instanceof Error ? err.message : "Could not delete item.",
+              );
+            }
+          },
+        },
+      ],
+    );
+  };
 
   useFocusEffect(
     useCallback(() => {
@@ -56,7 +94,18 @@ export default function DecisionsScreen() {
       style={styles.container}
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
+      refreshControl={
+        <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />
+      }
     >
+      {errorMsg ? (
+        <View style={styles.errorBanner}>
+          <Text style={styles.errorText}>{errorMsg}</Text>
+          <Pressable style={styles.retryBtn} onPress={loadDecisions}>
+            <Text style={styles.retryBtnText}>Retry</Text>
+          </Pressable>
+        </View>
+      ) : null}
       {/* Impact KPIs */}
       <View style={styles.kpiRow}>
         <View style={[styles.kpiCard, styles.kpiHighlight]}>
@@ -108,6 +157,7 @@ export default function DecisionsScreen() {
                     source={{ uri: previewUri ?? undefined }}
                     style={styles.thumb}
                     contentFit="cover"
+                    contentPosition="top"
                   />
                   {item.latestTryOn?.resultUrl ? (
                     <View style={styles.tryOnDot}>
@@ -164,7 +214,16 @@ export default function DecisionsScreen() {
                     ) : null}
                   </View>
                 </View>
-                <Ionicons name="chevron-forward" size={18} color={Theme.inkMuted} />
+                <View style={styles.cardEndActions}>
+                  <Pressable
+                    onPress={() => handleDeleteAnalysis(item)}
+                    hitSlop={8}
+                    style={styles.deleteIconBtn}
+                  >
+                    <Ionicons name="trash-outline" size={16} color={Theme.inkMuted} />
+                  </Pressable>
+                  <Ionicons name="chevron-forward" size={18} color={Theme.inkMuted} />
+                </View>
               </Pressable>
             );
           })}
@@ -345,5 +404,41 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "600",
     color: Theme.amber,
+  },
+  cardEndActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  deleteIconBtn: {
+    padding: 4,
+  },
+  errorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    backgroundColor: Theme.crimsonBg,
+    borderWidth: 1,
+    borderColor: Theme.crimson,
+    borderRadius: 14,
+    padding: 12,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "600",
+    color: Theme.crimson,
+  },
+  retryBtn: {
+    backgroundColor: Theme.ink,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  retryBtnText: {
+    color: Theme.accentText,
+    fontSize: 12,
+    fontWeight: "700",
   },
 });
